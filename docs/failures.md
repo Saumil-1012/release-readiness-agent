@@ -89,8 +89,9 @@ What went wrong, why, and what we changed. Newest last.
 - **What:** The subscription test sets 55 *before* subscribing, then waits for 55. The first message of a
   subscription is the current value, so the test passes even if update notifications are broken
   (failure mode 1). The static check cannot see this kind of logic error.
-- **Status:** not fixed in code. This is what Phase 3 fault injection is for: a "drop subscription
-  updates" fault must make this test fail, and if it doesn't, the evaluation will count it as a miss.
+- **Status:** not fixed in code, now measured. In Phase 3 the `stale_subscription` fault (a subscription
+  that delivers only the value at subscribe time) does **not** make this test fail. The evaluation
+  counts it as a missed fault, and it is one of the 2 misses in dev run 2.
 
 ## Phase 2
 
@@ -112,7 +113,39 @@ What went wrong, why, and what we changed. Newest last.
 - **Why this is OK:** the fix makes our API match the VSS spelling we show the model; it was made
   before running, for the reason in F10, not after seeing this test fail. Recorded so it is visible.
 
+## Phase 3
+
+### F15. The KUKSA client rejects some values itself, with a different error type
+- **What:** For a wrong type ("fast" for the float `Vehicle.Speed`) or a negative value for an unsigned
+  signal, kuksa-client 0.6.0 raises a plain `ValueError` while converting the value, before anything is
+  sent to the broker. Our API description tells the model that every rejection raises `KuksaError`.
+  A correct test (`pytest.raises(KuksaError)`) would have failed against a correct system.
+- **How found:** a probe against a live broker while designing the faults. The probe used inputs like
+  the eval requirements REQ-016 and REQ-024, so this was found by looking at eval-style cases; no eval
+  test had been generated or run.
+- **Change:** `KuksaGateway.set_many` turns these into `KuksaError(3, "invalid value: ...")`, the same
+  code the broker uses for out-of-bounds values. This makes the wrapper match its own documentation;
+  it does not change any test or target. Dev results did not change (no dev requirement hits this path).
+
+### F16. "Not met (2/2)" for the bad-requirements target on the dev split
+- **What:** The first evaluation of a dev run printed "T3 not met (2/2)". The dev split only contains
+  2 of the 5 bad requirements, so 5 of 5 cannot be judged there. The text made a correct result look
+  like a failure.
+- **Change:** if a run set does not contain all 5 bad requirements, T3 is reported as "not measured"
+  with the partial count. The target itself (5 of 5) is unchanged.
+
+### F17. One "faults caught" number per test would mislead
+- **What:** A good test for "speed round trip" should fail on `lost_write` but has no reason to fail on
+  `wrong_version`. Counting all 13 faults would punish focused tests.
+- **Change:** the runner applies every fault to every passing test (it does not know the answers), but
+  the evaluation only scores the faults that a human listed for each requirement in the answer key,
+  fixed before any eval run. The report still shows "caught / 13" and warns when a test catches 0.
+
 ### Open (not yet failures, but not verified)
 - The 20 eval requirements have not been run against the broker (on purpose: held out).
 - A test that passes on its first attempt is not rerun, so a test that *sometimes* fails can be
-  reported as passed if it happened to pass once. Phase 3 can add a repeat option.
+  reported as passed if it happened to pass once.
+- Each fault run is a single attempt. A flaky test could look like it "caught" a fault by chance.
+  No flaky test has been seen so far, but this is not ruled out.
+- The faults are imitations inside our wrapper, not bugs inside the broker. They show whether a test
+  checks the behaviour; they do not show that the broker is free of other bugs.

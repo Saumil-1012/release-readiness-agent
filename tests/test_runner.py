@@ -146,3 +146,23 @@ def test_runner_timeout_kills_container_and_fails(tmp_path):
     assert result.result == "failed"
     assert any(c[1] == "kill" for c in commands)
     assert any(c[1:3] == ["rm", "-f"] for c in commands)
+
+
+# ---- fault injection runs
+
+def test_fault_is_passed_as_the_only_extra_setting(tmp_path):
+    cmd = R.runner_cmd("docker", "r", "net", tmp_path / "test_req_001.py", tmp_path, fault="lost_write")
+    envs = [cmd[i + 1] for i, x in enumerate(cmd) if x == "-e"]
+    assert "RRA_FAULT=lost_write" in envs
+    assert {e.split("=")[0] for e in envs} == {"RRA_KUKSA_HOST", "RRA_TEST_TIMEOUT_S", "RRA_FAULT"}
+
+
+@pytest.mark.parametrize("outcomes, expected", [
+    (["passed", "failed"], "caught"),
+    (["passed", "passed"], "missed"),
+    (["not_verified"], "not_verified"),
+    ([], "not_verified"),
+])
+def test_fault_outcome(outcomes, expected):
+    results = {f"t{i}": {"outcome": o} for i, o in enumerate(outcomes)}
+    assert R.fault_outcome(results) == expected

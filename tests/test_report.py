@@ -53,6 +53,6 @@ def test_report_files_link_requirement_test_result_evidence(reqs, tmp_path):
         "runs": [e("REQ-001", "passed") | {"evidence_dir": str(tmp_path / "evidence/REQ-001")}]}))
     report = write_report(tmp_path, [reqs["REQ-001"]])
     md = (tmp_path / "report.md").read_text()
-    assert "| REQ-001 | Current value round trip for vehicle speed | tests/test_req_001.py | PASSED | 1 | evidence/REQ-001 |" in md
+    assert "| REQ-001 | Current value round trip for vehicle speed | tests/test_req_001.py | PASSED | 1 | - | evidence/REQ-001 |" in md
     assert report["human_decision"] is None
     assert "sha256:abc" in md

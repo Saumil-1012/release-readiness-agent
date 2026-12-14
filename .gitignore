@@ -7,6 +7,10 @@ __pycache__/
 runs/*
 !runs/.gitkeep
 
+# Local editor/assistant settings
+CLAUDE.md
+.claude/
+
 # ---- GitHub default Python template (from the repo's first commit) ----
 # Byte-compiled / optimized / DLL files
 __pycache__/

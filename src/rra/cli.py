@@ -3,7 +3,11 @@
     python -m rra.cli check-requirements
     python -m rra.cli generate --split dev            # write tests (uses the model)
     python -m rra.cli execute --run runs/<folder>     # run them in Docker + write report
+    python -m rra.cli faults  --run runs/<folder>     # run passing tests under injected faults
     python -m rra.cli report  --run runs/<folder>     # rewrite the report only
+    python -m rra.cli decide  --run runs/<folder>     # a human approves or rejects (terminal only)
+    python -m rra.cli status  --run runs/<folder>     # release status of a run
+    python -m rra.cli evaluate --run A --run B        # score runs against the answer key
     python -m rra.cli all --split dev                 # generate + execute + report
 """
 
@@ -37,6 +41,45 @@ def execute(run: str) -> int:
     execution = run_all(Path(run), DockerRunner())
     print(f"Executed {len(execution['runs'])} test files in {execution['seconds']} s")
     return report(run)
+
+
+def faults(run: str) -> int:
+    from rra.runner import DockerRunner, run_faults
+
+    result = run_faults(Path(run), DockerRunner())
+    print(f"Ran {len(result['faults'])} faults on {len(result['matrix'])} passing requirements "
+          f"in {result['seconds']} s")
+    return report(run)
+
+
+def decide(run: str) -> int:
+    from rra.approval import DecisionError, interactive_decide, release_status
+
+    try:
+        record = interactive_decide(Path(run), is_terminal=sys.stdin.isatty())
+    except DecisionError as exc:
+        print(f"No decision recorded: {exc}")
+        return 1
+    print(f"Recorded: {record['decision']} by {record['reviewer']}")
+    print(f"Release status: {release_status(Path(run))}")
+    return 0
+
+
+def status(run: str) -> int:
+    from rra.approval import release_status
+
+    print(release_status(Path(run)))
+    return 0
+
+
+def evaluate(runs: list[str], out: str) -> int:
+    from rra.evaluate import write_evaluation
+
+    result = write_evaluation([Path(r) for r in runs], Path(out))
+    for name, outcome in result["targets"].items():
+        print(f"{name}: {outcome}")
+    print(f"Written to {Path(out) / 'evaluation.md'}")
+    return 0
 
 
 def report(run: str) -> int:
@@ -76,10 +119,16 @@ def main(argv: list[str] | None = None) -> int:
     gen.add_argument("--split", choices=["dev", "eval"], default="dev")
     gen.add_argument("--out", help="output folder (default: runs/<timestamp>)")
     for name, text in (("execute", "run generated tests in Docker and write the report"),
-                       ("report", "write the traceability report again")):
+                       ("faults", "run passing tests under every injected fault, update the report"),
+                       ("report", "write the traceability report again"),
+                       ("decide", "a human approves or rejects a run (interactive terminal only)"),
+                       ("status", "show whether a run is release-ready")):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("--run", required=True, help="a runs/<folder> made by 'generate'")
-    everything = sub.add_parser("all", help="generate + execute + report")
+    ev = sub.add_parser("evaluate", help="score runs against the answer key (labels)")
+    ev.add_argument("--run", action="append", required=True, help="run folder; repeat for several")
+    ev.add_argument("--out", default="runs/evaluation")
+    everything = sub.add_parser("all", help="generate + execute + faults + report")
     everything.add_argument("--split", choices=["dev", "eval"], default="dev")
     everything.add_argument("--out")
     args = parser.parse_args(argv)
@@ -91,9 +140,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "execute":
         return execute(args.run)
+    if args.command == "faults":
+        return faults(args.run)
     if args.command == "report":
         return report(args.run)
-    return execute(generate(args.split, args.out))
+    if args.command == "decide":
+        return decide(args.run)
+    if args.command == "status":
+        return status(args.run)
+    if args.command == "evaluate":
+        return evaluate(args.run, args.out)
+    run = generate(args.split, args.out)
+    execute(run)
+    return faults(run)
 
 
 if __name__ == "__main__":

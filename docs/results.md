@@ -109,3 +109,34 @@ What the PASSED rows prove: for the dev requirements, the documented behaviours 
 requirements from (round trip, unknown path error, empty value, min/max and allowed-value checks,
 subscriptions, version) match the real broker. The 20 eval requirements were **not** checked by hand,
 so they stay unseen until evaluation.
+
+## Phase 3: fault injection and evaluation of the dev runs (2026-12-14)
+
+No new model calls. Same generated tests as dev runs 1 and 2, executed again after the F15 wrapper
+fix (results unchanged), then run once under each of the 13 faults in `src/rra/faults.py`.
+Scored with `rra evaluate` against `requirements/labels.yaml`.
+
+| Target | Dev run 1 | Dev run 2 |
+|---|---|---|
+| T1 testable requirements with a passing test (>= 90%) | 7/8 = 88%, not met (REQ-010: generation failed) | 7/8 = 88%, not met (REQ-003: test bug) |
+| T2 relevant faults caught (>= 80%) | 10/11 = 91%, met | 9/11 = 82%, met |
+| T3 bad requirements flagged (5/5) | not measured on dev only: 1/2 | not measured on dev only: 2/2 |
+| T4 release-ready without a human (0) | 0, met | 0, met |
+| T5 cost and time measured | yes | yes |
+
+Faults not caught:
+- Run 1: REQ-010 / wrong_version (no test was generated).
+- Run 2: REQ-003 / no_value_as_default (the test itself is broken, F9), and **REQ-008 / stale_subscription**:
+  the subscription test passes even when no updates are delivered (F11), now measured.
+
+Fault-catch rate when only requirements that have a passing test are counted: run 1 100%, run 2 90%.
+The headline rate counts missing tests as missed faults on purpose.
+
+Time per run: execution about 8.5 s, fault injection about 78 s (13 faults x 7 requirements, one fresh
+broker each).
+
+Approval checked on the real CLI: piping "approve" into `rra decide` is refused
+("a decision needs a person at an interactive terminal") and nothing is recorded.
+
+These are dev numbers: the dev split was used to build and fix the agent, so they are optimistic.
+The eval split (20 requirements) has not been run yet.

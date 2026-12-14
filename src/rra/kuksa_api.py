@@ -13,6 +13,7 @@ Phase 1 status: written against the client code, NOT yet run against a live brok
 import math
 import queue
 import threading
+import time
 
 from kuksa_client.grpc import Datapoint, VSSClient, VSSClientError
 
@@ -46,8 +47,13 @@ Use pytest.raises(KuksaError) to check that something is rejected.
 '''
 
 
+# gRPC status code INVALID_ARGUMENT; the broker uses it for out-of-bounds values too.
+INVALID_ARGUMENT = 3
+
+
 class KuksaError(Exception):
-    """The broker answered and rejected the request."""
+    """The request was rejected: by the broker, or by the client library before sending
+    (a value that cannot be converted to the signal's data type, e.g. "fast" for a float)."""
 
     def __init__(self, code, message):
         super().__init__(f"{code}: {message}")
@@ -90,21 +96,20 @@ class Subscription:
     def __exit__(self, *exc):
         self._client.disconnect()
 
+    def next_value(self, timeout_s: float):
+        """Next update from the stream. Raises queue.Empty if none arrives in time."""
+        return self._values.get(timeout=max(timeout_s, 0))
+
     def wait_for(self, expected, timeout_s: float) -> bool:
-        deadline = threading.Event()
-        timer = threading.Timer(timeout_s, deadline.set)
-        timer.start()
-        try:
-            while not deadline.is_set():
-                try:
-                    value = self._values.get(timeout=0.05)
-                except queue.Empty:
-                    continue
-                if _same(value, expected):
-                    return True
-            return False
-        finally:
-            timer.cancel()
+        deadline = time.monotonic() + timeout_s
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                value = self.next_value(min(remaining, 0.05))
+            except queue.Empty:
+                continue
+            if _same(value, expected):
+                return True
+        return False
 
 
 def vss_name(kuksa_type: str) -> str:
@@ -166,8 +171,14 @@ class KuksaGateway:
         self.set_many({path: value})
 
     def set_many(self, values: dict) -> None:
-        self._call(self._client.set_current_values,
-                   {p: Datapoint(v) for p, v in values.items()})
+        try:
+            self._call(self._client.set_current_values,
+                       {p: Datapoint(v) for p, v in values.items()})
+        except (ValueError, TypeError) as exc:
+            # kuksa-client converts values to the signal's type before sending and raises
+            # ValueError ("could not convert string to float", "Value out of range: -1").
+            # For a test this is the same outcome as a broker rejection.
+            raise KuksaError(INVALID_ARGUMENT, f"invalid value: {exc}") from exc
 
     def metadata(self, path: str) -> dict:
         md = self._call(self._client.get_metadata, [path])[path]

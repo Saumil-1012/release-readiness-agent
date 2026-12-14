@@ -44,8 +44,8 @@ def test_agent_code_never_reads_labels():
     from pathlib import Path
     src = Path(__file__).resolve().parents[1] / "src" / "rra"
     for f in src.glob("*.py"):
-        if f.name in {"config.py", "requirements.py", "cli.py"}:
-            continue  # define the path / loader / the check-requirements listing
+        if f.name in {"config.py", "requirements.py", "cli.py", "evaluate.py"}:
+            continue  # define the path / loader / the listing / the evaluation (answer key reader)
         assert "LABELS_FILE" not in f.read_text() and "load_labels" not in f.read_text(), f.name
 
 

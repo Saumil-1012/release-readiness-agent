@@ -15,6 +15,10 @@ Result per test, over all attempts (failure modes 4 and 9):
     flaky         failed or errored at least once, passed at least once  -> never counted as passed
     failed        never passed, and failed at least once
     not_verified  the broker could not be reached in any attempt         -> never counted as passed
+
+Fault matrix (run_faults): every requirement whose tests PASSED on a clean broker is run once
+more per fault in rra.faults. "caught" means at least one test failed under the fault.
+The runner does not know which faults matter for which requirement; only evaluation does.
 """
 
 import json
@@ -54,8 +58,10 @@ def broker_cmd(docker: str, name: str, network: str) -> list[str]:
             "--network-alias", "kuksa", BROKER_IMAGE, "--insecure"]
 
 
-def runner_cmd(docker: str, name: str, network: str, test_file: Path, out_dir: Path) -> list[str]:
+def runner_cmd(docker: str, name: str, network: str, test_file: Path, out_dir: Path,
+               fault: str = "") -> list[str]:
     """The locked-down container that executes generated code (failure mode 6)."""
+    fault_env = ["-e", f"RRA_FAULT={fault}"] if fault else []
     return [
         docker, "run", "--rm", "--name", name,
         "--network", network,                     # only the private, internet-less network
@@ -64,7 +70,7 @@ def runner_cmd(docker: str, name: str, network: str, test_file: Path, out_dir: P
         "--memory", "512m", "--cpus", "1", "--pids-limit", "128",
         "--user", "1000:1000",
         # The ONLY environment variables the tests get. No keys, no AWS settings.
-        "-e", "RRA_KUKSA_HOST=kuksa", "-e", f"RRA_TEST_TIMEOUT_S={TEST_TIMEOUT_S}",
+        "-e", "RRA_KUKSA_HOST=kuksa", "-e", f"RRA_TEST_TIMEOUT_S={TEST_TIMEOUT_S}", *fault_env,
         "-v", f"{test_file.resolve()}:/work/tests/{test_file.name}:ro",
         "-v", f"{out_dir.resolve()}:/work/out",
         RUNNER_IMAGE,
@@ -150,7 +156,7 @@ class DockerRunner:
     def sh(self, cmd: list[str], timeout: float = 60, check: bool = False):
         return self._run(cmd, capture_output=True, text=True, timeout=timeout, check=check)
 
-    def run_attempt(self, test_file: Path, out_dir: Path) -> dict[str, dict]:
+    def run_attempt(self, test_file: Path, out_dir: Path, fault: str = "") -> dict[str, dict]:
         """One attempt with a fresh broker. Returns parsed junit results ({} if none)."""
         out_dir.mkdir(parents=True, exist_ok=True)
         tag = uuid.uuid4().hex[:8]
@@ -159,7 +165,7 @@ class DockerRunner:
             self.sh(network_create_cmd(self.docker, network), check=True)
             self.sh(broker_cmd(self.docker, broker, network), check=True)
             try:
-                proc = self.sh(runner_cmd(self.docker, runner, network, test_file, out_dir),
+                proc = self.sh(runner_cmd(self.docker, runner, network, test_file, out_dir, fault),
                                timeout=RUNNER_TIMEOUT_S)
                 (out_dir / "pytest.log").write_text(proc.stdout + proc.stderr)
             except subprocess.TimeoutExpired:
@@ -232,6 +238,47 @@ def run_all(run_dir: Path, runner: DockerRunner) -> dict:
     }
     (run_dir / "execution.json").write_text(json.dumps(execution, indent=2))
     return execution
+
+
+CAUGHT, MISSED = "caught", "missed"
+
+
+def fault_outcome(results: dict[str, dict]) -> str:
+    """One run under a fault -> caught / missed / not_verified."""
+    outcomes = [r["outcome"] for r in results.values()]
+    if not outcomes or all(o == NOT_VERIFIED for o in outcomes):
+        return NOT_VERIFIED
+    if any(o == FAILED for o in outcomes):
+        return CAUGHT
+    return MISSED
+
+
+def run_faults(run_dir: Path, runner: DockerRunner, faults: list[str] | None = None) -> dict:
+    """Run every passing test once under every fault. Writes faults.json."""
+    from rra.faults import FAULTS
+
+    run_dir = Path(run_dir)
+    execution = json.loads((run_dir / "execution.json").read_text())
+    faults = faults or list(FAULTS)
+    start = time.monotonic()
+    matrix: dict[str, dict[str, dict]] = {}
+    for item in execution["runs"]:
+        if item["result"] != PASSED:
+            continue  # a test that fails on a correct broker says nothing about faults
+        req_id = item["requirement_id"]
+        matrix[req_id] = {}
+        for fault in faults:
+            out = run_dir / "evidence" / req_id / f"fault-{fault}"
+            results = runner.run_attempt(Path(item["test_file"]), out, fault)
+            failing = [n for n, r in results.items() if r["outcome"] == FAILED]
+            matrix[req_id][fault] = {"outcome": fault_outcome(results), "failing_tests": failing}
+    summary = {
+        "faults": faults,
+        "seconds": round(time.monotonic() - start, 2),
+        "matrix": matrix,
+    }
+    (run_dir / "faults.json").write_text(json.dumps(summary, indent=2))
+    return summary
 
 
 def _image_digest(runner: DockerRunner, image: str) -> str:
