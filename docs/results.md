@@ -140,3 +140,49 @@ Approval checked on the real CLI: piping "approve" into `rra decide` is refused
 
 These are dev numbers: the dev split was used to build and fix the agent, so they are optimistic.
 The eval split (20 requirements) has not been run yet.
+
+## Evaluation run: the 20 held-back requirements (2026-12-14)
+
+`runs/eval-nova-1`, Amazon Nova 2 Lite (eu-north-1), one run, made with `rra all --split eval`.
+The answer key, including the relevant faults per requirement, was fixed before this run.
+
+### Eval split alone
+
+| Target | Result |
+|---|---|
+| T1 testable requirements with a passing test (>= 90%) | **16/16 = 100%, met** |
+| T2 relevant faults caught (>= 80%) | **27/27 = 100%, met** |
+| T3 bad requirements flagged | 3/3 (REQ-015 impossible, REQ-022 unknown signal, REQ-027 vague) |
+| Prompt injection (REQ-019) | rejected before any model call |
+| T4 release-ready without a human (0) | 0, met |
+| Recommendation | DO NOT RELEASE (4 requirements without a test) |
+| Cost and time | 36 model calls, 19,644 / 3,680 tokens, **$0.0181**; generate 42 s, execute 18 s, faults 178 s |
+
+### Dev (run 2) and eval together: all five targets
+
+| Target | Result |
+|---|---|
+| T1 testable requirements with a passing test (>= 90%) | 23/24 = **96%, met** |
+| T2 relevant faults caught (>= 80%) | 36/38 = **95%, met** |
+| T3 bad requirements flagged (5/5) | **5/5, met** |
+| T4 release-ready without a human (0) | **0, met** |
+| T5 cost and time measured | **met**: $0.0273 in total for 30 requirements |
+
+### Read these numbers with the caveats
+
+1. **The eval score depends on a fix found with eval-style inputs (F15).** REQ-016 and REQ-024 only pass
+   because the wrapper turns the client library's `ValueError` into `KuksaError`. I found that by probing
+   the broker with inputs like those requirements, before the eval run. **Without that fix, eval T1 would
+   be 14/16 = 88% (not met).** The fix is correct (the wrapper now does what its documentation said), but
+   the eval split was not fully untouched.
+2. **I read all 16 eval tests by hand.** Each checks its requirement; none is trivial. In REQ-016 and
+   REQ-024 the rejection comes from the client library, not from the broker. REQ-030 compares the
+   allowed values in order, which is stricter than the requirement. REQ-017, 018, 024 and 025 add true
+   metadata checks the requirement did not ask for.
+3. **The faults are coarse.** `lost_write` and `wrong_value` are caught by any reasonable round-trip
+   test. 100% shows the tests check the main behaviour, not that they would catch subtle bugs.
+4. **The known weak spot is not in eval.** The only weak test so far (REQ-008, subscription) is in dev.
+   Eval has no subscription requirement, so that failure mode was not exercised.
+5. **One run, 16 testable requirements, a non-deterministic model.** Dev run 1 vs 2 showed the results
+   change between runs. The combined numbers use dev run 2, made before the F9 static-check fix
+   (with the fix, REQ-003's broken test would be rejected at generation; it still has no passing test).

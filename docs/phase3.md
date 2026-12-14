@@ -96,11 +96,14 @@ The evaluation only scores those pairs.
   is enforced in code: there's one function that writes decisions, a unit test proves nothing else
   calls it, and a changed report invalidates an old approval.
 
-## Results so far (dev split only)
+## Results
 
-Dev run 2: T1 7/8 (88%), T2 9/11 relevant faults caught (82%), bad requirements 2/2, 0 release-ready
-without a human, cost $0.0092. Details and dev run 1 are in `docs/results.md`. The eval split hasn't been
-run yet.
+- Eval split (20 held-back requirements): 16/16 tests pass, 27/27 relevant faults caught, 3/3 bad
+  requirements and the injection flagged, $0.0181.
+- Dev run 2 and eval together: all five targets met (96% runnable, 95% faults caught, 5/5 bad flagged,
+  0 release-ready without a human, cost and time measured; $0.0273 for 30 requirements).
+- Important caveat: two eval tests pass only because of a wrapper fix found with eval-style inputs
+  (F18); without it eval T1 is 14/16 = 88%. Details in `docs/results.md`.
 
 ## Honest limits
 
