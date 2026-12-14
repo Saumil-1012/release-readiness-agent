@@ -186,3 +186,61 @@ The answer key, including the relevant faults per requirement, was fixed before 
 5. **One run, 16 testable requirements, a non-deterministic model.** Dev run 1 vs 2 showed the results
    change between runs. The combined numbers use dev run 2, made before the F9 static-check fix
    (with the fix, REQ-003's broken test would be rejected at generation; it still has no passing test).
+
+## Phase 4: worker image vs Docker runner (local, 2026-12-14)
+
+The dev-nova-2 tests were executed again with the Phase 4 worker image (`make workers`), which starts
+the broker as a process inside the worker instead of a separate container, with `--network none`.
+
+| | Docker runner (Phase 2/3) | Worker image (Phase 4) |
+|---|---|---|
+| Requirement results (8) | 7 passed, 1 failed (REQ-003) | identical |
+| Fault cells (7 passing x 13) | 91 | 91, 0 differences |
+| Time for execute + faults | 86 s (8.6 + 77.1) | 15 s (8 jobs, 4 in parallel) |
+| Recommendation | DO NOT RELEASE | DO NOT RELEASE |
+
+
+## Phase 4: first cloud run, dev split (2026-12-14)
+
+`rra cloud-run --split dev` on the deployed stack (eu-north-1): AgentCore agent, Nova 2 Lite,
+8 ECS Fargate ARM64 worker tasks in a private subnet without internet and without a task role.
+This is a new generation, so its tests differ from dev-nova-2.
+
+| | Value |
+|---|---|
+| Stages | generate 30 s, test 51 s, report 11 s; 95 s from start to `done` |
+| Generated | 8 tests, 1 needs_clarification (REQ-004), 1 not_testable (REQ-009) |
+| Executed | 8 / 8 passed on the first attempt, 0 not verified |
+| T1 runnable tests | 8 / 8 = 100% (met) |
+| T2 relevant faults caught | 10 / 11 = 91% (met); missed: REQ-008 / stale_subscription (same gap as F11) |
+| T3 | 2 / 2 flagged (not measured, only 2 of the 5 bad requirements are in dev) |
+| T4 release-ready without human | 0; status after fetch: AWAITING HUMAN DECISION |
+| Recommendation | DO NOT RELEASE (2 requirements have no test) |
+| Fargate tasks | 8, each 33-37 s (pull start to stop), exit code 0 |
+
+`cost.json` for this run (estimate):
+
+| Part | USD |
+|---|---|
+| Model (measured: 19 calls, 10,326 in / 2,113 out tokens) | 0.0101 |
+| Fargate (8 tasks, each billed the 1-minute minimum) | 0.0058 |
+| AgentCore (upper bound: 83 s x 2 vCPU / 8 GB) | 0.0091 |
+| **Total per run** | **0.0249** |
+| Not per run: 3 interface endpoints while the stack exists | about 0.03 per hour |
+
+Billing data appears in AWS about a day later, so the comparison with the bill is still open.
+In the evaluation table, "Execute" and "Faults" show the same 56 s, because the cloud worker does both
+in one job.
+
+### Network check inside a real Fargate worker task
+A separate one-off job (not kept in the repo) ran a test that tries to escape:
+
+| Check | Result |
+|---|---|
+| TCP connect to 1.1.1.1:443 | blocked |
+| HTTPS to pypi.org / example.com | no connection (hung in `connect` until the 20 s test limit) |
+| AWS variables in the test environment | none |
+| ECS credential endpoint 169.254.170.2 | no answer (no task role) |
+| Broker on localhost | works |
+| Public DNS names | **resolve** (the connect call was reached), see F24 |
+

@@ -1,0 +1,76 @@
+# Runs on every push and pull request. Needs no AWS account, no model and no API key.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e . "ruff==0.17.7"
+      - name: Lint
+        run: ruff check src tests
+      - name: Unit tests (no model, no key, no Docker)
+        run: python -m pytest -q
+
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # scan the whole history, not only the last commit
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # no license needed for a personal account
+
+  terraform:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+      - name: Format
+        run: terraform -chdir=infra fmt -check -recursive
+      - name: Validate (no AWS credentials, no state)
+        run: |
+          terraform -chdir=infra init -backend=false -input=false
+          terraform -chdir=infra validate
+
+  images:
+    # ARM64 runner: the same CPU type as Fargate ARM64 and AgentCore.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the worker image
+        run: docker build -q -t rra-worker:dev -f docker/worker.Dockerfile .
+      - name: Build the agent image
+        run: docker build -q -t rra-agent:dev -f docker/agent.Dockerfile .
+      - name: Worker self-test on the dev tests that are in the repo
+        # Runs the worker exactly as locally: no network, read-only, no capabilities.
+        run: |
+          mkdir -p /tmp/job/in /tmp/job/out
+          cp tests/fixtures/worker_job/* /tmp/job/in/
+          chmod -R a+rwx /tmp/job
+          docker run --rm --network none --read-only --tmpfs /scratch:size=64m,uid=1000 \
+            --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+            -v /tmp/job/in:/job/in:ro -v /tmp/job/out:/job/out \
+            rra-worker:dev --in /job/in --out /job/out
+          python3 -c "import json,sys; r=json.load(open('/tmp/job/out/result.json')); print(r['run']['result'], r['faults']); sys.exit(r['run']['result']!='passed' or r['faults']['lost_write']['outcome']!='caught')"

@@ -185,34 +185,54 @@ class DockerRunner:
         return parse_junit(junit.read_text())
 
     def run_requirement(self, requirement_id: str, test_file: Path, evidence_root: Path) -> RequirementRun:
-        start = time.monotonic()
-        evidence = evidence_root / requirement_id
-        history: dict[str, list[str]] = {}
-        messages: dict[str, str] = {}
-        attempts = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            attempts = attempt
-            results = self.run_attempt(test_file, evidence / f"attempt-{attempt}")
-            if not results:
-                results = {"<whole file>": {"outcome": NOT_VERIFIED, "seconds": 0,
-                                            "message": "no junit.xml produced (runner did not start?)"}}
-            for name, r in results.items():
-                history.setdefault(name, []).append(r["outcome"])
-                if r["message"]:
-                    messages[name] = r["message"]
-            if all(r["outcome"] == PASSED for r in results.values()):
-                break
+        return run_with_retries(self.run_attempt, requirement_id, test_file, evidence_root / requirement_id)
 
-        tests = [TestResult(n, classify(o), o, messages.get(n, "")) for n, o in history.items()]
-        return RequirementRun(
-            requirement_id=requirement_id,
-            test_file=str(test_file),
-            result=worst([t.result for t in tests]),
-            attempts=attempts,
-            tests=tests,
-            evidence_dir=str(evidence),
-            seconds=round(time.monotonic() - start, 2),
-        )
+
+# ---------------------------------------------------------------- shared by every executor
+
+def run_with_retries(run_attempt, requirement_id: str, test_file: Path, evidence: Path) -> RequirementRun:
+    """Run up to MAX_ATTEMPTS times until every test passes, then classify each test.
+
+    `run_attempt(test_file, out_dir, fault="")` runs one attempt on a fresh broker and returns
+    parsed junit results. The Docker runner and the test worker pass their own version.
+    """
+    start = time.monotonic()
+    history: dict[str, list[str]] = {}
+    messages: dict[str, str] = {}
+    attempts = 0
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempts = attempt
+        results = run_attempt(test_file, evidence / f"attempt-{attempt}")
+        if not results:
+            results = {"<whole file>": {"outcome": NOT_VERIFIED, "seconds": 0,
+                                        "message": "no junit.xml produced (runner did not start?)"}}
+        for name, r in results.items():
+            history.setdefault(name, []).append(r["outcome"])
+            if r["message"]:
+                messages[name] = r["message"]
+        if all(r["outcome"] == PASSED for r in results.values()):
+            break
+
+    tests = [TestResult(n, classify(o), o, messages.get(n, "")) for n, o in history.items()]
+    return RequirementRun(
+        requirement_id=requirement_id,
+        test_file=str(test_file),
+        result=worst([t.result for t in tests]),
+        attempts=attempts,
+        tests=tests,
+        evidence_dir=str(evidence),
+        seconds=round(time.monotonic() - start, 2),
+    )
+
+
+def fault_row(run_attempt, test_file: Path, evidence: Path, faults: list[str]) -> dict[str, dict]:
+    """Run a passing test once under each fault -> {fault: {"outcome", "failing_tests"}}."""
+    row = {}
+    for fault in faults:
+        results = run_attempt(test_file, evidence / f"fault-{fault}", fault)
+        failing = [n for n, r in results.items() if r["outcome"] == FAILED]
+        row[fault] = {"outcome": fault_outcome(results), "failing_tests": failing}
+    return row
 
 
 def run_all(run_dir: Path, runner: DockerRunner) -> dict:
@@ -266,12 +286,8 @@ def run_faults(run_dir: Path, runner: DockerRunner, faults: list[str] | None = N
         if item["result"] != PASSED:
             continue  # a test that fails on a correct broker says nothing about faults
         req_id = item["requirement_id"]
-        matrix[req_id] = {}
-        for fault in faults:
-            out = run_dir / "evidence" / req_id / f"fault-{fault}"
-            results = runner.run_attempt(Path(item["test_file"]), out, fault)
-            failing = [n for n, r in results.items() if r["outcome"] == FAILED]
-            matrix[req_id][fault] = {"outcome": fault_outcome(results), "failing_tests": failing}
+        matrix[req_id] = fault_row(runner.run_attempt, Path(item["test_file"]),
+                                   run_dir / "evidence" / req_id, faults)
     summary = {
         "faults": faults,
         "seconds": round(time.monotonic() - start, 2),

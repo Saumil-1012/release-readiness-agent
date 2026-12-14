@@ -1,0 +1,1 @@
+{"requirement_id": "REQ-CI", "test_file": "test_req_ci.py", "faults": ["lost_write", "wrong_value"]}

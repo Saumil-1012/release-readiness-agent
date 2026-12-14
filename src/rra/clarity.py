@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from rra.injection import find_injection
 from rra.models import ClarityResult, Requirement, Verdict
-from rra.prompts import CLARITY_SYSTEM, CLARITY_USER
+from rra.prompts import CLARITY_USER
 from rra.vss import SignalCatalogue
 
 

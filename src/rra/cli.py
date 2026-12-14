@@ -9,6 +9,10 @@
     python -m rra.cli status  --run runs/<folder>     # release status of a run
     python -m rra.cli evaluate --run A --run B        # score runs against the answer key
     python -m rra.cli all --split dev                 # generate + execute + report
+    python -m rra.cli workers --run runs/<folder>     # execute + faults in the worker image
+    python -m rra.cli cloud-run --split dev           # start a run on AWS (AgentCore + ECS)
+    python -m rra.cli cloud-status --run-id <id>      # stage of a cloud run
+    python -m rra.cli cloud-fetch  --run-id <id>      # download it to runs/cloud-<id>
 """
 
 import argparse
@@ -50,6 +54,70 @@ def faults(run: str) -> int:
     print(f"Ran {len(result['faults'])} faults on {len(result['matrix'])} passing requirements "
           f"in {result['seconds']} s")
     return report(run)
+
+
+def workers(run: str) -> int:
+    """Execute + fault-test with the Phase 4 worker image (no network), same outputs."""
+    from rra.jobs import LocalWorkerExecutor, run_with_workers
+
+    result = run_with_workers(Path(run), LocalWorkerExecutor())
+    print(f"Ran {result['jobs']} worker jobs in {result['seconds']} s")
+    return report(run)
+
+
+def _cloud_env() -> tuple[str, str]:
+    """Region and bucket of the deployed stack (from .env or `terraform output`)."""
+    import os
+
+    from rra.config import load_dotenv
+    load_dotenv(PROJECT_ROOT / ".env.cloud")   # written by `make cloud-env`
+    load_dotenv()
+    return os.environ["RRA_AWS_REGION"], os.environ["RRA_BUCKET"]
+
+
+def cloud_run(split: str) -> int:
+    """Ask the AgentCore agent to start a run. Returns at once; the run continues in AWS."""
+    import json
+    import os
+    import uuid
+
+    import boto3
+
+    region, _ = _cloud_env()
+    client = boto3.client("bedrock-agentcore", region_name=region)
+    resp = client.invoke_agent_runtime(
+        agentRuntimeArn=os.environ["RRA_AGENT_RUNTIME_ARN"],
+        runtimeSessionId=f"rra-{uuid.uuid4().hex}",        # 36 chars, the API needs >= 33
+        contentType="application/json", accept="application/json",
+        payload=json.dumps({"action": "start", "split": split}).encode())
+    answer = json.loads(resp["response"].read())
+    print(json.dumps(answer, indent=2))
+    return 0 if "run_id" in answer else 1
+
+
+def cloud_status(run_id: str) -> int:
+    import json
+
+    from rra.cloud import s3_client
+
+    region, bucket = _cloud_env()
+    obj = s3_client(region).get_object(Bucket=bucket, Key=f"runs/{run_id}/status.json")
+    print(json.dumps(json.loads(obj["Body"].read()), indent=2))
+    return 0
+
+
+def cloud_fetch(run_id: str) -> int:
+    """Download a finished cloud run. The human decision is then made locally (rra decide)."""
+    from rra.cloud import download_run, s3_client
+
+    region, bucket = _cloud_env()
+    dest = PROJECT_ROOT / "runs" / f"cloud-{run_id}"
+    count = download_run(s3_client(region), bucket, run_id, dest)
+    if count == 0:
+        print(f"No results for {run_id} yet (see: rra cloud-status --run-id {run_id})")
+        return 1
+    print(f"Downloaded {count} files to {dest}")
+    return status(str(dest))
 
 
 def decide(run: str) -> int:
@@ -120,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     gen.add_argument("--out", help="output folder (default: runs/<timestamp>)")
     for name, text in (("execute", "run generated tests in Docker and write the report"),
                        ("faults", "run passing tests under every injected fault, update the report"),
+                       ("workers", "execute + faults with the worker image, no network"),
                        ("report", "write the traceability report again"),
                        ("decide", "a human approves or rejects a run (interactive terminal only)"),
                        ("status", "show whether a run is release-ready")):
@@ -128,6 +197,12 @@ def main(argv: list[str] | None = None) -> int:
     ev = sub.add_parser("evaluate", help="score runs against the answer key (labels)")
     ev.add_argument("--run", action="append", required=True, help="run folder; repeat for several")
     ev.add_argument("--out", default="runs/evaluation")
+    cloud = sub.add_parser("cloud-run", help="start a run on AWS (AgentCore agent + ECS workers)")
+    cloud.add_argument("--split", choices=["dev", "eval"], default="dev")
+    for name, text in (("cloud-status", "show the stage of a cloud run"),
+                       ("cloud-fetch", "download a finished cloud run to runs/cloud-<id>")):
+        cmd = sub.add_parser(name, help=text)
+        cmd.add_argument("--run-id", required=True)
     everything = sub.add_parser("all", help="generate + execute + faults + report")
     everything.add_argument("--split", choices=["dev", "eval"], default="dev")
     everything.add_argument("--out")
@@ -142,12 +217,20 @@ def main(argv: list[str] | None = None) -> int:
         return execute(args.run)
     if args.command == "faults":
         return faults(args.run)
+    if args.command == "workers":
+        return workers(args.run)
     if args.command == "report":
         return report(args.run)
     if args.command == "decide":
         return decide(args.run)
     if args.command == "status":
         return status(args.run)
+    if args.command == "cloud-run":
+        return cloud_run(args.split)
+    if args.command == "cloud-status":
+        return cloud_status(args.run_id)
+    if args.command == "cloud-fetch":
+        return cloud_fetch(args.run_id)
     if args.command == "evaluate":
         return evaluate(args.run, args.out)
     run = generate(args.split, args.out)

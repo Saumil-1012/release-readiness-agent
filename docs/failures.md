@@ -151,6 +151,52 @@ What went wrong, why, and what we changed. Newest last.
   in results.md. A cleaner process next time: probe only with dev inputs, or write new held-out
   requirements after all fixes.
 
+## Phase 4
+
+### F19. Fargate cannot start containers, so the Phase 2 design does not move to the cloud
+- **What:** The Docker runner starts a broker container and a runner container per attempt. A Fargate
+  task has no Docker daemon, so it cannot do that.
+- **Change:** a worker image that holds the official broker binary (copied from the same pinned image
+  digest) and pytest. Each attempt starts a fresh broker *process* on localhost. Retry and
+  classification code is shared with the Docker runner. Checked: same results on dev-nova-2
+  (8/8 requirements, 91/91 fault cells).
+
+### F20. A missing broker binary crashed the worker instead of reporting "not verified"
+- **What:** `subprocess.Popen` raises `FileNotFoundError` when the binary is missing; the first worker
+  version let that escape.
+- **Change:** caught; the attempt returns no results, which is classified `not_verified`. Unit test added.
+
+### F21. Pre-signed URLs used the global S3 host
+- **What:** boto3 made URLs like `bucket.s3.amazonaws.com`. The worker subnet reaches S3 only through
+  the regional gateway endpoint, so these URLs could fail without internet. Found while designing, by
+  printing a URL locally; never deployed.
+- **Change:** the S3 client is created with the regional endpoint; URLs are now
+  `bucket.s3.eu-north-1.amazonaws.com`.
+
+### F22. Read-only root filesystem and a non-root user on Fargate
+- **What:** The worker needs a writable folder. AWS docs: an ECS bind-mount volume is owned by root
+  with mode 0755 unless the image declares a `VOLUME` at that path, whose owner is copied. User 1000
+  could not have written to it.
+- **Change:** the image creates `/scratch` owned by uid 1000 and declares `VOLUME ["/scratch"]`;
+  `TMPDIR` points there. Locally the same layout is used (`--tmpfs /scratch,uid=1000`). Not yet seen
+  on Fargate (see Open).
+
+### F23. ruff 0.17 changed its default rules
+- **What:** after upgrading the linter, 20 new findings appeared in code that had not changed.
+- **Change:** the rule set is now written in `pyproject.toml` (errors, pyflakes, imports, bugbear),
+  so a linter upgrade cannot silently change what CI checks.
+
+### F24. Public DNS still resolves inside the "no internet" subnet
+- **What:** In a real Fargate worker, `urlopen("https://pypi.org")` got as far as `sock.connect`, so
+  the name was resolved by the VPC's DNS resolver. The connection itself never opened (no route), but
+  a malicious test could still leak small amounts of data by asking for names like
+  `<data>.attacker.example`, because DNS queries leave the VPC through the AWS resolver.
+- **Also:** my own check test timed out (20 s limit) instead of failing fast, because `urlopen`
+  tries every address of the name with 5 s each. The result (no connection) is right; the test was slow.
+- **Not changed yet:** the fix is Route 53 Resolver DNS Firewall with an allow list (only the AWS
+  service names the worker needs). It costs extra per million queries and per rule group, so it is
+  listed here instead of added silently.
+
 ### Open (not yet failures, but not verified)
 - The 20 eval requirements have not been run against the broker (on purpose: held out).
 - A test that passes on its first attempt is not rerun, so a test that *sometimes* fails can be
@@ -159,3 +205,8 @@ What went wrong, why, and what we changed. Newest last.
   No flaky test has been seen so far, but this is not ruled out.
 - The faults are imitations inside our wrapper, not bugs inside the broker. They show whether a test
   checks the behaviour; they do not show that the broker is free of other bugs.
+- Phase 4 cost: the estimate in `cost.json` has not been compared with the AWS bill yet (billing data
+  arrives about a day later).
+- A malicious generated test runs as the same Linux user as the worker, so it could read the worker's
+  start-up environment (the pre-signed URLs) and overwrite its own result. It holds no AWS credentials
+  and has no internet.

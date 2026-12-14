@@ -27,3 +27,13 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["fixtures"]  # tests/fixtures holds files for the worker, not unit tests
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+# Errors, undefined names, unused imports, import order, likely bugs. Kept small on purpose.
+select = ["E", "F", "I", "B"]
+ignore = ["E501"]  # long lines are allowed in test data and messages

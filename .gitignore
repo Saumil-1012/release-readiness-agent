@@ -7,6 +7,14 @@ __pycache__/
 runs/*
 !runs/.gitkeep
 
+# Terraform: local state and secrets (the lock file IS committed)
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.*
+infra/terraform.tfvars
+infra/tfplan
+.env.cloud
+
 # Local editor/assistant settings
 CLAUDE.md
 .claude/

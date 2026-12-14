@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+region            = "eu-north-1"
+budget_email      = ""   # your email for budget alerts; empty = no budget
+budget_limit_usd  = 10
+github_repository = ""   # e.g. "your-name/release-readiness-agent"; empty = no CI role

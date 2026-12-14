@@ -1,0 +1,36 @@
+# Manual only. Builds the ARM64 images and pushes them to ECR with the commit as tag.
+# AWS access uses GitHub OIDC: no AWS keys are stored in GitHub.
+# Terraform apply is NOT run here; infrastructure changes are applied by a person (Makefile).
+name: push-images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # lets the job ask GitHub for an OIDC token
+
+jobs:
+  push:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_PUSH_ROLE_ARN }}   # output github_role_arn of infra/
+          aws-region: eu-north-1
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          short=${TAG::7}
+          docker build -q -t "$REGISTRY/rra-agent:$short" -f docker/agent.Dockerfile .
+          docker build -q -t "$REGISTRY/rra-worker:$short" -f docker/worker.Dockerfile .
+          docker push -q "$REGISTRY/rra-agent:$short"
+          docker push -q "$REGISTRY/rra-worker:$short"
