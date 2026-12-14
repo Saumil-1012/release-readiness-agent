@@ -1,0 +1,111 @@
+# Results
+
+Real numbers only, including bad ones. The **evaluation** numbers (20 held-back requirements)
+come in Phase 3. The dev runs below are for development and do not count as evaluation.
+
+## Dev run 1: test generation only (2026-12-14)
+
+| | |
+|---|---|
+| Model | Amazon Nova 2 Lite, `eu.amazon.nova-2-lite-v1:0`, Bedrock, eu-north-1, reasoning off |
+| Requirements | 10 (dev split) |
+| Model calls | 20 |
+| Tokens / cost | $0.0093 (our estimate from token counts × $0.363 / $2.992 per 1M; real charge to be checked in AWS Billing) |
+| Time | 18.4 s |
+| Output | `runs/dev-nova-1/` (not committed; `runs/` is git-ignored) |
+| Broker | **not run**: tests were generated, not executed (Phase 2) |
+
+### Per requirement
+
+| Req | Expected (labels.yaml) | Agent result | Correct? | Note |
+|---|---|---|---|---|
+| REQ-001 | testable | generated | yes | |
+| REQ-002 | testable | generated | yes | uses the unknown path on purpose, as the requirement says |
+| REQ-003 | testable | generated | yes | depends on the broker being fresh (no earlier test may set the steering angle) |
+| REQ-004 | bad (vague) | needs_clarification | **yes** | asked: "What specific latency or throughput requirements...?" |
+| REQ-005 | testable | generated | yes | also asserts metadata `max == 100`, which the requirement does not demand |
+| REQ-006 | testable | generated | yes | |
+| REQ-007 | testable | generated | yes | |
+| REQ-008 | testable | generated | yes | |
+| REQ-009 | bad (contradictory) | generated | **no** | two tests that cannot both pass (accept 300 / reject >250). Static check cannot see this |
+| REQ-010 | testable | generation_failed | **no** | **our bug**: clarity parser rejects "testable" with no VSS signals, but this requirement has none |
+
+### Against the targets (dev only, small sample)
+
+| Target | Dev run 1 |
+|---|---|
+| ≥ 90% of testable requirements get a runnable test | 7 / 8 = **87.5%** generated (none run yet, so "runnable" is unproven) |
+| 5 / 5 bad requirements flagged | 1 / 2 in dev (REQ-004 yes, REQ-009 no) |
+| 0 release-ready without human | 0 (no code path exists) |
+| Cost and time measured | yes |
+
+## Dev run 2: after fixing F7 and F8 (2026-12-14)
+
+Changes before this run: contradiction rule added to the clarity prompt (F7); "testable without
+signals" allowed when the requirement names no VSS path (F8). Same model and settings as run 1.
+
+| | |
+|---|---|
+| Model calls | 18 |
+| Tokens / cost | 9,372 in / 1,935 out, **$0.0092** (estimate) |
+| Time | 16.8 s |
+| Output | `runs/dev-nova-2/` |
+
+| Req | Expected | Agent result | Correct? | Note |
+|---|---|---|---|---|
+| REQ-001 | testable | generated | yes | |
+| REQ-002 | testable | generated | yes | |
+| REQ-003 | testable | generated | **no** | calls `sub.current_value()`, which does not exist. Our static check missed it (F9). Also asserts metadata and subscription behaviour the requirement does not ask for |
+| REQ-004 | bad (vague) | needs_clarification | yes | |
+| REQ-005 | testable | generated | yes | extra metadata assert, as in run 1 |
+| REQ-006 | testable | generated | yes | |
+| REQ-007 | testable | generated | yes | |
+| REQ-008 | testable | generated | **weak** | sets 55 *before* subscribing, so it would pass even if updates were never sent (F11). Run 1's version was correct |
+| REQ-009 | bad (contradictory) | not_testable | yes | "cannot both be true" |
+| REQ-010 | testable | generated | yes | |
+
+After the run we fixed the static check (F9) and re-checked the saved files from runs 1 and 2
+with it (no new model calls): it now rejects run 2's REQ-003 file and nothing else.
+
+### Dev runs compared
+
+| | Run 1 | Run 2 (scored with fixed static check) |
+|---|---|---|
+| Testable requirements with an acceptable generated test | 7 / 8 | 7 / 8 (REQ-003 now rejected; REQ-008 counted but weak) |
+| Bad requirements flagged | 1 / 2 | **2 / 2** |
+| Cost / time | $0.0093 / 18.4 s | $0.0092 / 16.8 s |
+
+Note: the model gives different answers on each run (REQ-003 and REQ-008 changed between runs
+with no code change affecting them). One run per setting is a small sample.
+
+## Phase 2: dev tests executed against KUKSA Databroker 0.7.2 (2026-12-14)
+
+Same generated files as dev runs 1 and 2 (no new model calls). Each requirement ran on a fresh
+broker (`ghcr.io/eclipse-kuksa/kuksa-databroker@sha256:27a134f1...`), in the locked-down runner,
+with up to 2 reruns on failure.
+
+| Req | Run 1 tests | Run 2 tests | Why |
+|---|---|---|---|
+| REQ-001 | passed | passed | |
+| REQ-002 | passed | passed | broker returns 404 "No entries found" |
+| REQ-003 | passed | **failed** (3/3) | run 2 test calls `sub.current_value()`, which does not exist (F9). The broker was fine: a **test bug**, not a product bug |
+| REQ-004 | no test | no test | needs clarification |
+| REQ-005 | passed | passed | broker rejects 101: "Value out of min/max bounds" |
+| REQ-006 | passed | passed | |
+| REQ-007 | passed | passed | |
+| REQ-008 | passed | passed | run 2's version passes even if updates were broken (F11, confirmed on the real broker) |
+| REQ-009 | **failed** (3/3) | no test (not_testable) | run 1: broker accepts 251 km/h; VSS 6.0 has no max for Vehicle.Speed. The contradictory requirement ends as "do not release", not as a silent pass |
+| REQ-010 | no test | passed | broker reports 0.7.2 |
+| **Recommendation** | DO NOT RELEASE | DO NOT RELEASE | |
+| Execution time | 8.1 s | 7.8 s | 8 test files each |
+| Flaky | 0 | 0 | every failure repeated 3/3 |
+
+Checked on real Docker (not only unit tests):
+- A container on the test network cannot reach the internet (`1.1.1.1:443` and `pypi.org` both blocked).
+- With no broker on the network, a test ends as **not_verified** after 3 attempts, never passed.
+- No containers or networks are left behind after a run.
+
+What the PASSED rows prove: for the dev requirements, the documented behaviours we wrote the
+requirements from (round trip, unknown path error, empty value, min/max and allowed-value checks,
+subscriptions, version) match the real broker. The 20 eval requirements were **not** checked by hand,
+so they stay unseen until evaluation.

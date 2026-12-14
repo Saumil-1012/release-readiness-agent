@@ -1,0 +1,100 @@
+"""Command line entry point.
+
+    python -m rra.cli check-requirements
+    python -m rra.cli generate --split dev            # write tests (uses the model)
+    python -m rra.cli execute --run runs/<folder>     # run them in Docker + write report
+    python -m rra.cli report  --run runs/<folder>     # rewrite the report only
+    python -m rra.cli all --split dev                 # generate + execute + report
+"""
+
+import argparse
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from rra.config import LABELS_FILE, PROJECT_ROOT, REQUIREMENTS_FILE, VSS_FILE, load_settings
+from rra.llm import CostTracker, make_llm
+from rra.pipeline import run_generation
+from rra.requirements import load_labels, load_requirements
+from rra.vss import SignalCatalogue
+
+
+def check_requirements() -> int:
+    reqs = load_requirements(REQUIREMENTS_FILE)
+    labels = load_labels(LABELS_FILE)
+    catalogue = SignalCatalogue.from_file(VSS_FILE)
+    print(f"{len(reqs)} requirements, {len(catalogue.signals)} VSS signals")
+    for r in reqs:
+        unknown = [s for s in catalogue.find_mentions(r.text) if not catalogue.exists(s)]
+        note = f"  unknown paths: {unknown}" if unknown else ""
+        print(f"{r.id} [{r.split:4}] expected={labels[r.id]['expected']:9} {r.title}{note}")
+    return 0
+
+
+def execute(run: str) -> int:
+    from rra.runner import DockerRunner, run_all
+
+    execution = run_all(Path(run), DockerRunner())
+    print(f"Executed {len(execution['runs'])} test files in {execution['seconds']} s")
+    return report(run)
+
+
+def report(run: str) -> int:
+    from rra.report import write_report
+
+    rep = write_report(Path(run), load_requirements(REQUIREMENTS_FILE))
+    print(f"Result counts: {rep['counts']}")
+    print(f"Recommendation: {rep['recommendation']}")
+    for reason in rep["reasons"]:
+        print(f"  - {reason}")
+    print(f"Report: {Path(run) / 'report.md'}")
+    return 0
+
+
+def generate(split: str, out: str | None) -> int:
+    settings = load_settings()
+    reqs = load_requirements(REQUIREMENTS_FILE, split=split)
+    catalogue = SignalCatalogue.from_file(VSS_FILE)
+    tracker = CostTracker(settings.max_cost_usd, settings.max_calls,
+                          settings.input_price_per_mtok, settings.output_price_per_mtok)
+    out_dir = Path(out) if out else PROJECT_ROOT / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
+
+    summary = run_generation(reqs, make_llm(settings), tracker, catalogue, out_dir,
+                             settings.max_attempts)
+    print(f"Run saved to {out_dir}")
+    print(f"Counts: {summary['counts']}")
+    print(f"Model calls: {summary['model_calls']}, cost: ${summary['cost_usd']}, "
+          f"time: {summary['seconds']} s")
+    return str(out_dir)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="rra", description="Release Readiness Agent")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("check-requirements", help="list requirements and check signal names")
+    gen = sub.add_parser("generate", help="generate pytest tests for requirements")
+    gen.add_argument("--split", choices=["dev", "eval"], default="dev")
+    gen.add_argument("--out", help="output folder (default: runs/<timestamp>)")
+    for name, text in (("execute", "run generated tests in Docker and write the report"),
+                       ("report", "write the traceability report again")):
+        cmd = sub.add_parser(name, help=text)
+        cmd.add_argument("--run", required=True, help="a runs/<folder> made by 'generate'")
+    everything = sub.add_parser("all", help="generate + execute + report")
+    everything.add_argument("--split", choices=["dev", "eval"], default="dev")
+    everything.add_argument("--out")
+    args = parser.parse_args(argv)
+
+    if args.command == "check-requirements":
+        return check_requirements()
+    if args.command == "generate":
+        generate(args.split, args.out)
+        return 0
+    if args.command == "execute":
+        return execute(args.run)
+    if args.command == "report":
+        return report(args.run)
+    return execute(generate(args.split, args.out))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
